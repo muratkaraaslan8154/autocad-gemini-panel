@@ -13,10 +13,10 @@ jobs:
       - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: .NET 8 SDK kur
+      - name: .NET 10 SDK kur
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Projeyi derle
         run: dotnet build AutoCadGeminiPanel.csproj -c Release
@@ -25,4 +25,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AutoCadGeminiPanel-DLL
-          path: bin/Release/net8.0-windows/AutoCadGeminiPanel.dll
+          path: bin/Release/net10.0-windows/AutoCadGeminiPanel.dll
