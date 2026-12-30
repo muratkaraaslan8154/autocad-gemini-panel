@@ -25,6 +25,9 @@ namespace AutoCadGeminiPanel
             {
                 _paletteSet = new PaletteSet("Gemini AI Asistan")
                 {
+                    Style = PaletteSetStyles.ShowCloseButton |
+                            PaletteSetStyles.ShowAutoHideButton |
+                            PaletteSetStyles.ShowPropertiesMenu,
                     Size = new Size(360, 650),
                     MinimumSize = new Size(300, 500),
                     DockEnabled = DockSides.Left | DockSides.Right
@@ -34,13 +37,14 @@ namespace AutoCadGeminiPanel
             }
 
             _paletteSet.Visible = true;
+            _paletteSet.KeepFocus = false;
         }
     }
 
     public class AppConfig
     {
         public string ApiKey { get; set; } = string.Empty;
-        public string Model { get; set; } = "gemini-3.8-flash";
+        public string Model { get; set; } = "gemini-3.5-flash-lite";
         public string Mode { get; set; } = "Otomatik";
     }
 
@@ -65,6 +69,7 @@ namespace AutoCadGeminiPanel
 
         public GeminiPanelControl()
         {
+            DoubleBuffered = true;
             Padding = new Padding(6);
 
             string appDir = Path.Combine(
@@ -73,40 +78,31 @@ namespace AutoCadGeminiPanel
             Directory.CreateDirectory(appDir);
             _configPath = Path.Combine(appDir, "config.json");
 
-            // API Key
             var lblKey = new Label { Text = "Gemini API Anahtarı:", Dock = DockStyle.Top, Height = 18 };
             _txtApiKey = new TextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true };
             _btnSaveKey = new Button { Text = "Ayarları Kaydet", Dock = DockStyle.Top, Height = 26 };
             _btnSaveKey.Click += BtnSaveKey_Click;
 
-            // Model
             var lblModel = new Label { Text = "Model:", Dock = DockStyle.Top, Height = 18 };
             _cmbModel = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDown };
             _cmbModel.Items.AddRange(new object[]
             {
-                "gemini-3.8-flash",
-                "gemini-3.5-flash",
                 "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3.8-flash",
                 "gemini-flash-latest",
                 "gemini-pro-latest"
             });
             _cmbModel.SelectedIndex = 0;
 
-            // Mod
             var lblMode = new Label { Text = "Mod:", Dock = DockStyle.Top, Height = 18 };
             _cmbMode = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-            _cmbMode.Items.AddRange(new object[]
-            {
-                "Otomatik",
-                "Çizim (LISP)",
-                "Sohbet (Soru)"
-            });
+            _cmbMode.Items.AddRange(new object[] { "Otomatik", "Çizim (LISP)", "Sohbet (Soru)" });
             _cmbMode.SelectedIndex = 0;
 
-            // İstek
             var lblPrompt = new Label { Text = "İstek / Soru (Ctrl+Enter gönderir):", Dock = DockStyle.Top, Height = 18 };
             _txtPrompt = new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 68, ScrollBars = ScrollBars.Vertical };
-            _txtPrompt.KeyDown += (s, e) =>
+            _txtPrompt.KeyDown += (_, e) =>
             {
                 if (e.Control && e.KeyCode == Keys.Enter && _btnSend.Enabled)
                 {
@@ -115,7 +111,6 @@ namespace AutoCadGeminiPanel
                 }
             };
 
-            // Gönder + İptal
             var actionBar = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -136,7 +131,6 @@ namespace AutoCadGeminiPanel
             actionBar.Controls.Add(_btnSend, 0, 0);
             actionBar.Controls.Add(_btnCancel, 1, 0);
 
-            // Son Çıktı + Temizle + Loglar
             var outputBar = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -160,7 +154,6 @@ namespace AutoCadGeminiPanel
             outputBar.Controls.Add(btnClear, 1, 0);
             outputBar.Controls.Add(btnLogs, 2, 0);
 
-            // Son Çıktı kutusu
             _txtOutput = new TextBox
             {
                 Dock = DockStyle.Fill,
@@ -186,6 +179,15 @@ namespace AutoCadGeminiPanel
             LoadConfig();
         }
 
+        private void RunOnUi(Action action)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (InvokeRequired)
+                BeginInvoke(action);
+            else
+                action();
+        }
+
         private void AppendLog(string message, bool updateOutput = false, string? outputText = null)
         {
             string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
@@ -199,9 +201,7 @@ namespace AutoCadGeminiPanel
             }
 
             if (updateOutput)
-            {
                 _txtOutput.Text = outputText ?? message;
-            }
 
             Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
             doc?.Editor?.WriteMessage($"\n[GeminiAI] {message}\n");
@@ -301,7 +301,7 @@ namespace AutoCadGeminiPanel
         {
             string apiKey = _txtApiKey.Text.Trim();
             string userText = _txtPrompt.Text.Trim();
-            string model = string.IsNullOrWhiteSpace(_cmbModel.Text) ? "gemini-3.8-flash" : _cmbModel.Text.Trim();
+            string model = string.IsNullOrWhiteSpace(_cmbModel.Text) ? "gemini-3.5-flash-lite" : _cmbModel.Text.Trim();
             string mode = _cmbMode.SelectedItem?.ToString() ?? "Otomatik";
 
             if (string.IsNullOrEmpty(apiKey))
@@ -315,8 +315,8 @@ namespace AutoCadGeminiPanel
                 return;
             }
 
-            _cts?.Dispose();
-            _cts = new CancellationTokenSource();
+            var cts = new CancellationTokenSource();
+            _cts = cts;
 
             _btnSend.Enabled = false;
             _btnCancel.Enabled = true;
@@ -326,93 +326,101 @@ namespace AutoCadGeminiPanel
 
             try
             {
-                string rawResponse = await AskGeminiAsync(apiKey, model, mode, userText, _cts.Token);
-                if (string.IsNullOrWhiteSpace(rawResponse))
-                {
-                    AppendLog("HATA: Gemini boş yanıt döndürdü.", updateOutput: true);
-                    return;
-                }
-
-                bool executeAsLisp = false;
-                string payloadText = rawResponse.Trim();
-
-                if (mode == "Çizim (LISP)")
-                {
-                    executeAsLisp = true;
-                    if (payloadText.StartsWith("LISP:", StringComparison.OrdinalIgnoreCase))
-                        payloadText = payloadText.Substring(5).Trim();
-                }
-                else if (mode == "Sohbet (Soru)")
-                {
-                    executeAsLisp = false;
-                    if (payloadText.StartsWith("SOHBET:", StringComparison.OrdinalIgnoreCase))
-                        payloadText = payloadText.Substring(7).Trim();
-                }
-                else // Otomatik
-                {
-                    if (payloadText.StartsWith("LISP:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        executeAsLisp = true;
-                        payloadText = payloadText.Substring(5).Trim();
-                    }
-                    else if (payloadText.StartsWith("SOHBET:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        executeAsLisp = false;
-                        payloadText = payloadText.Substring(7).Trim();
-                    }
-                    else
-                    {
-                        // Ön ek unutulursa LISP parantez yapısından ayırt et
-                        string stripped = StripCodeFence(payloadText);
-                        executeAsLisp = stripped.StartsWith("(") && stripped.Contains("command", StringComparison.OrdinalIgnoreCase);
-                        payloadText = stripped;
-                    }
-                }
-
-                if (executeAsLisp)
-                {
-                    string execCmd = PrepareSingleLineLisp(payloadText);
-                    if (string.IsNullOrWhiteSpace(execCmd))
-                    {
-                        AppendLog("HATA: Geçerli LISP kodu çıkarılamadı.", updateOutput: true);
-                        return;
-                    }
-
-                    Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
-                    if (doc == null)
-                    {
-                        AppendLog("HATA: Açık AutoCAD çizimi yok.", updateOutput: true);
-                        return;
-                    }
-
-                    doc.SendStringToExecute(execCmd + "\n", true, false, true);
-                    AppendLog($"LISP: {execCmd}", updateOutput: true,
-                        outputText: $"[{DateTime.Now:HH:mm:ss}] Çizim gönderildi:\r\n{execCmd}");
-                }
-                else
-                {
-                    string cleanChat = payloadText.Replace("\r\n", "\n").Replace("\n", "\r\n");
-                    AppendLog($"YANIT: {cleanChat}", updateOutput: true, outputText: cleanChat);
-                }
+                string rawResponse = await AskGeminiAsync(apiKey, model, mode, userText, cts.Token).ConfigureAwait(false);
+                RunOnUi(() => HandleResponse(rawResponse, model, mode));
             }
             catch (OperationCanceledException)
             {
-                string msg = _cts.IsCancellationRequested
-                    ? "İstek iptal edildi."
-                    : "HATA: Zaman aşımı (180 sn).";
-                AppendLog(msg, updateOutput: true);
+                bool byUser = cts.IsCancellationRequested;
+                RunOnUi(() => AppendLog(byUser ? "İstek iptal edildi." : "HATA: Zaman aşımı (180 sn).", updateOutput: true));
             }
             catch (System.Exception ex)
             {
-                AppendLog($"HATA: {ex.Message}", updateOutput: true);
+                string err = ex.Message;
+                RunOnUi(() => AppendLog($"HATA: {err}", updateOutput: true));
             }
             finally
             {
-                _btnSend.Enabled = true;
-                _btnCancel.Enabled = false;
-                _btnSend.Text = "Gönder";
-                _cts?.Dispose();
-                _cts = null;
+                RunOnUi(() =>
+                {
+                    _btnSend.Enabled = true;
+                    _btnCancel.Enabled = false;
+                    _btnSend.Text = "Gönder";
+                    if (ReferenceEquals(_cts, cts)) _cts = null;
+                    cts.Dispose();
+                    Invalidate(true);
+                    Update();
+                });
+            }
+        }
+
+        private void HandleResponse(string rawResponse, string model, string mode)
+        {
+            if (string.IsNullOrWhiteSpace(rawResponse))
+            {
+                AppendLog("HATA: Gemini boş yanıt döndürdü.", updateOutput: true);
+                return;
+            }
+
+            bool executeAsLisp;
+            string payloadText = rawResponse.Trim();
+
+            if (mode == "Çizim (LISP)")
+            {
+                executeAsLisp = true;
+                if (payloadText.StartsWith("LISP:", StringComparison.OrdinalIgnoreCase))
+                    payloadText = payloadText.Substring(5).Trim();
+            }
+            else if (mode == "Sohbet (Soru)")
+            {
+                executeAsLisp = false;
+                if (payloadText.StartsWith("SOHBET:", StringComparison.OrdinalIgnoreCase))
+                    payloadText = payloadText.Substring(7).Trim();
+            }
+            else
+            {
+                if (payloadText.StartsWith("LISP:", StringComparison.OrdinalIgnoreCase))
+                {
+                    executeAsLisp = true;
+                    payloadText = payloadText.Substring(5).Trim();
+                }
+                else if (payloadText.StartsWith("SOHBET:", StringComparison.OrdinalIgnoreCase))
+                {
+                    executeAsLisp = false;
+                    payloadText = payloadText.Substring(7).Trim();
+                }
+                else
+                {
+                    string stripped = StripCodeFence(payloadText);
+                    executeAsLisp = stripped.StartsWith("(") && stripped.Contains("command", StringComparison.OrdinalIgnoreCase);
+                    payloadText = stripped;
+                }
+            }
+
+            if (executeAsLisp)
+            {
+                string execCmd = PrepareSingleLineLisp(payloadText);
+                if (string.IsNullOrWhiteSpace(execCmd))
+                {
+                    AppendLog("HATA: Geçerli LISP kodu çıkarılamadı.", updateOutput: true);
+                    return;
+                }
+
+                Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
+                if (doc == null)
+                {
+                    AppendLog("HATA: Açık AutoCAD çizimi yok.", updateOutput: true);
+                    return;
+                }
+
+                doc.SendStringToExecute(execCmd + "\n", true, false, true);
+                AppendLog($"LISP: {execCmd}", updateOutput: true,
+                    outputText: $"[{DateTime.Now:HH:mm:ss}] Çizim gönderildi ({model}):\r\n{execCmd}");
+            }
+            else
+            {
+                string cleanChat = payloadText.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                AppendLog($"YANIT: {cleanChat}", updateOutput: true, outputText: cleanChat);
             }
         }
 
@@ -434,7 +442,6 @@ namespace AutoCadGeminiPanel
         private static string PrepareSingleLineLisp(string raw)
         {
             string cleaned = StripCodeFence(raw);
-
             var sb = new StringBuilder();
             using (var reader = new StringReader(cleaned))
             {
@@ -467,7 +474,7 @@ namespace AutoCadGeminiPanel
             return string.IsNullOrEmpty(flattened) ? string.Empty : $"(progn {flattened} (princ))";
         }
 
-        private async Task<string> AskGeminiAsync(string apiKey, string model, string mode, string prompt, CancellationToken ct)
+        private static async Task<string> AskGeminiAsync(string apiKey, string model, string mode, string prompt, CancellationToken ct)
         {
             string url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
 
@@ -480,31 +487,31 @@ namespace AutoCadGeminiPanel
                     "Sonda (command \"_ZOOM\" \"_E\") ekle.",
 
                 "Sohbet (Soru)" =>
-                    "AutoCAD uzmanısın. Kullanıcının komut/çizim sorusuna kısa, net ve doğrudan uygulanabilir Türkçe yanıt ver. Gereksiz uzatma.",
+                    "AutoCAD uzmanısın. Kullanıcının komut/çizim sorusuna kısa, net ve doğrudan uygulanabilir Türkçe yanıt ver.",
 
                 _ =>
-                    "AutoCAD asistanısın. İstek çizim/düzenleme işlemi ise ilk satıra LISP: yazıp devamına SADECE saf AutoLISP kodu üret " +
-                    "(yorum/markdown/(defun)/getpoint yok; OSMODE 0 yapıp geri yükle; İngilizce komut ve '(x y) koordinat kullan; sonda (command \"_ZOOM\" \"_E\") ekle). " +
-                    "İstek soru, bilgi veya komut yardımı ise ilk satıra SOHBET: yazıp kısa ve net Türkçe cevap ver."
+                    "AutoCAD asistanısın. İstek çizim/düzenleme ise ilk satıra LISP: yazıp devamına SADECE saf AutoLISP kodu üret " +
+                    "(yorum/markdown/(defun)/getpoint yok; OSMODE 0 yapıp geri yükle; İngilizce komut ve '(x y) kullan; sonda (command \"_ZOOM\" \"_E\") ekle). " +
+                    "İstek soru/bilgi ise ilk satıra SOHBET: yazıp kısa Türkçe cevap ver."
             };
 
             string fullPrompt = $"{systemRule}\nİstek: {prompt}";
 
-            object payloadWithThinking = new
+            object payload = new
             {
                 contents = new[] { new { parts = new[] { new { text = fullPrompt } } } },
-                generationConfig = new { thinkingConfig = new { thinkingBudget = 1024 } }
+                generationConfig = new { thinkingConfig = new { thinkingBudget = 0 } }
             };
 
-            var (ok, statusCode, json) = await PostJsonAsync(url, payloadWithThinking, ct);
+            var (ok, statusCode, json) = await PostJsonAsync(url, payload, ct).ConfigureAwait(false);
 
             if (!ok && statusCode == 400 && json.Contains("thinking", StringComparison.OrdinalIgnoreCase))
             {
-                object fallbackPayload = new
+                object fallback = new
                 {
                     contents = new[] { new { parts = new[] { new { text = fullPrompt } } } }
                 };
-                (ok, statusCode, json) = await PostJsonAsync(url, fallbackPayload, ct);
+                (ok, statusCode, json) = await PostJsonAsync(url, fallback, ct).ConfigureAwait(false);
             }
 
             if (!ok)
@@ -531,8 +538,8 @@ namespace AutoCadGeminiPanel
         private static async Task<(bool Ok, int StatusCode, string Body)> PostJsonAsync(string url, object payload, CancellationToken ct)
         {
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var response = await Http.PostAsync(url, content, ct);
-            string body = await response.Content.ReadAsStringAsync(ct);
+            using var response = await Http.PostAsync(url, content, ct).ConfigureAwait(false);
+            string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return (response.IsSuccessStatusCode, (int)response.StatusCode, body);
         }
     }
