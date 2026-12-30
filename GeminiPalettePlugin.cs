@@ -40,7 +40,7 @@ namespace AutoCadGeminiPanel
     public class AppConfig
     {
         public string ApiKey { get; set; } = string.Empty;
-        public string Model { get; set; } = "gemini-2.5-flash";
+        public string Model { get; set; } = "gemini-3.5-flash-lite";
     }
 
     public class GeminiPanelControl : UserControl
@@ -71,14 +71,13 @@ namespace AutoCadGeminiPanel
             _btnSaveKey = new Button { Text = "Anahtarı Kaydet", Dock = DockStyle.Top, Height = 26 };
             _btnSaveKey.Click += BtnSaveKey_Click;
 
-            // Model Seçimi (Elle yeni model adı da yazılabilir)
+            // Model Seçimi
             var lblModel = new Label { Text = "Model:", Dock = DockStyle.Top, Height = 18 };
             _cmbModel = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDown };
             _cmbModel.Items.AddRange(new object[]
             {
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-2.5-pro"
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash"
             });
             _cmbModel.SelectedIndex = 0;
 
@@ -158,7 +157,7 @@ namespace AutoCadGeminiPanel
         {
             string apiKey = _txtApiKey.Text.Trim();
             string userText = _txtPrompt.Text.Trim();
-            string model = string.IsNullOrWhiteSpace(_cmbModel.Text) ? "gemini-2.5-flash" : _cmbModel.Text.Trim();
+            string model = string.IsNullOrWhiteSpace(_cmbModel.Text) ? "gemini-3.5-flash-lite" : _cmbModel.Text.Trim();
 
             if (string.IsNullOrEmpty(apiKey))
             {
@@ -178,20 +177,15 @@ namespace AutoCadGeminiPanel
             try
             {
                 string rawResponse = await AskGeminiAsync(apiKey, model, userText);
-                string lispCode = CleanLispCode(rawResponse);
+                string execCmd = PrepareSingleLineLisp(rawResponse);
 
-                if (string.IsNullOrWhiteSpace(lispCode))
+                if (string.IsNullOrWhiteSpace(execCmd))
                 {
                     Log("HATA: Gemini boş yanıt döndürdü.");
                     return;
                 }
 
-                // Çok satırlı çizimler için UTF-8 (BOM'suz) geçici .lsp dosyasına yazıp yükle
-                string lispPath = Path.Combine(Path.GetTempPath(), "gemini_autocad_cmd.lsp");
-                File.WriteAllText(lispPath, lispCode, new UTF8Encoding(false));
-                string safePath = lispPath.Replace("\\", "/");
-
-                Log($"LISP üretildi ({lispCode.Length} karakter), AutoCAD'de çalıştırılıyor...");
+                Log($"Kod: {execCmd}");
 
                 Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
                 if (doc == null)
@@ -200,7 +194,8 @@ namespace AutoCadGeminiPanel
                     return;
                 }
 
-                doc.SendStringToExecute($"\x03\x03(load \"{safePath}\")\n", true, false, false);
+                // Dosya/SECURELOAD ve Cancel sorunu olmadan doğrudan çalıştır
+                doc.SendStringToExecute(execCmd + "\n", true, false, true);
                 Log("Komut AutoCAD'e gönderildi.");
             }
             catch (System.Exception ex)
@@ -214,7 +209,7 @@ namespace AutoCadGeminiPanel
             }
         }
 
-        private static string CleanLispCode(string raw)
+        private static string PrepareSingleLineLisp(string raw)
         {
             string cleaned = raw.Trim();
             if (cleaned.StartsWith("```"))
@@ -222,10 +217,65 @@ namespace AutoCadGeminiPanel
                 int firstNewLine = cleaned.IndexOf('\n');
                 if (firstNewLine >= 0)
                     cleaned = cleaned.Substring(firstNewLine + 1);
-                if (cleaned.EndsWith("```"))
-                    cleaned = cleaned.Substring(0, cleaned.Length - 3);
+                int lastFence = cleaned.LastIndexOf("```", StringComparison.Ordinal);
+                if (lastFence >= 0)
+                    cleaned = cleaned.Substring(0, lastFence);
             }
-            return cleaned.Trim();
+
+            var sb = new StringBuilder();
+            using (var reader = new StringReader(cleaned))
+            {
+                string? line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    bool inString = false;
+                    bool escaped = false;
+                    var lineSb = new StringBuilder();
+
+                    foreach (char c in line)
+                    {
+                        if (escaped)
+                        {
+                            lineSb.Append(c);
+                            escaped = false;
+                            continue;
+                        }
+
+                        if (inString && c == '\\')
+                        {
+                            lineSb.Append(c);
+                            escaped = true;
+                            continue;
+                        }
+
+                        if (c == '"')
+                        {
+                            inString = !inString;
+                            lineSb.Append(c);
+                            continue;
+                        }
+
+                        if (!inString && c == ';')
+                        {
+                            break;
+                        }
+
+                        lineSb.Append(c);
+                    }
+
+                    string part = lineSb.ToString().Trim();
+                    if (!string.IsNullOrEmpty(part))
+                    {
+                        if (sb.Length > 0) sb.Append(' ');
+                        sb.Append(part);
+                    }
+                }
+            }
+
+            string flattened = sb.ToString().Trim();
+            if (string.IsNullOrEmpty(flattened)) return string.Empty;
+
+            return $"(progn {flattened} (princ))";
         }
 
         private async Task<string> AskGeminiAsync(string apiKey, string model, string prompt)
@@ -235,11 +285,11 @@ namespace AutoCadGeminiPanel
             string fullPrompt =
                 "Sen bir AutoCAD AutoLISP uzmanısın. Kullanıcının isteğini doğrudan AutoCAD'de çizecek geçerli ve hatasız AutoLISP kodu üret.\n" +
                 "Kurallar:\n" +
-                "1. SADECE saf AutoLISP kodu döndür; açıklama, yorum veya markdown (```) ekleme.\n" +
-                "2. Kod (load ...) ile yüklendiği anda otomatik çalışmalıdır; (defun ...) yazma veya yazarsan en sonda çağır.\n" +
-                "3. Başta (setq _oldos (getvar \"OSMODE\")) (setvar \"OSMODE\" 0) ile OSNAP'ı kapat, çizimi 0,0 civarında yap, sonunda (setvar \"OSMODE\" _oldos) ile geri aç.\n" +
-                "4. Komut adlarını uluslararası İngilizce biçimde kullan: \"_LINE\", \"_CIRCLE\", \"_PLINE\", \"_ARC\", \"_RECTANG\", \"_ZOOM\".\n" +
-                "5. Çizimin görünmesi için en sonda (command \"_ZOOM\" \"_E\") ve (princ) çalıştır.\n\n" +
+                "1. SADECE saf AutoLISP kodu döndür; açıklama, yorum satırı (;) veya markdown (```) ekleme.\n" +
+                "2. (defun ...) veya kullanıcıdan nokta isteyen (getpoint/getreal) fonksiyonları kullanma; kod doğrudan çalışıp çizimi bitirmeli.\n" +
+                "3. Başta (setq _oldos (getvar \"OSMODE\")) (setvar \"OSMODE\" 0) ile OSNAP'ı kapat, sonunda (setvar \"OSMODE\" _oldos) ile geri aç.\n" +
+                "4. Koordinatları liste olarak ver (örnek: '(0 0), '(100 50)). Komut adlarını İngilizce kullan: \"_LINE\", \"_CIRCLE\", \"_PLINE\", \"_ARC\", \"_RECTANG\", \"_ZOOM\".\n" +
+                "5. Çizimin ekranda görünmesi için en sonda (command \"_ZOOM\" \"_E\") çalıştır.\n\n" +
                 "Kullanıcı isteği: " + prompt;
 
             var payload = new
