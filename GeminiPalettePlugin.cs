@@ -23,13 +23,13 @@ namespace AutoCadGeminiPanel
         {
             if (_paletteSet == null)
             {
-                _paletteSet = new PaletteSet("Gemini AI Asistan")
+                _paletteSet = new PaletteSet("Gemini AI Asistan • 2.0")
                 {
                     Style = PaletteSetStyles.ShowCloseButton |
                             PaletteSetStyles.ShowAutoHideButton |
                             PaletteSetStyles.ShowPropertiesMenu,
-                    Size = new Size(360, 650),
-                    MinimumSize = new Size(300, 500),
+                    Size = new Size(390, 720),
+                    MinimumSize = new Size(330, 575),
                     DockEnabled = DockSides.Left | DockSides.Right
                 };
 
@@ -48,7 +48,7 @@ namespace AutoCadGeminiPanel
         public string Mode { get; set; } = "Otomatik";
     }
 
-    public class GeminiPanelControl : UserControl
+    public partial class GeminiPanelControl : UserControl
     {
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
         private readonly string _configPath;
@@ -75,7 +75,7 @@ namespace AutoCadGeminiPanel
             string appDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "AutoCadGeminiPanel");
-            Directory.CreateDirectory(appDir);
+            
             _configPath = Path.Combine(appDir, "config.json");
 
             var lblKey = new Label { Text = "Gemini API Anahtarı:", Dock = DockStyle.Top, Height = 18 };
@@ -104,7 +104,7 @@ namespace AutoCadGeminiPanel
             _txtPrompt = new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 68, ScrollBars = ScrollBars.Vertical };
             _txtPrompt.KeyDown += (_, e) =>
             {
-                if (e.Control && e.KeyCode == Keys.Enter && _btnSend.Enabled)
+                if (e.Control && e.KeyCode == Keys.Enter && _btnSend?.Enabled == true)
                 {
                     e.SuppressKeyPress = true;
                     BtnSend_Click(this, EventArgs.Empty);
@@ -145,7 +145,7 @@ namespace AutoCadGeminiPanel
 
             var lblOutput = new Label { Text = "Son Çıktı:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
             var btnClear = new Button { Text = "Temizle", Dock = DockStyle.Fill };
-            btnClear.Click += (_, _) => _txtOutput.Clear();
+            btnClear.Click += (_, _) => _txtOutput?.Clear();
 
             var btnLogs = new Button { Text = "Loglar", Dock = DockStyle.Fill };
             btnLogs.Click += BtnLogs_Click;
@@ -170,6 +170,10 @@ namespace AutoCadGeminiPanel
             Controls.Add(lblPrompt);
             Controls.Add(_cmbMode);
             Controls.Add(lblMode);
+            refresh.Click += RefreshModels;
+            local.Click += Pipe;
+            Controls.Add(Row(context,local));
+            Controls.Add(Row(refresh,backup));
             Controls.Add(_cmbModel);
             Controls.Add(lblModel);
             Controls.Add(_btnSaveKey);
@@ -204,7 +208,7 @@ namespace AutoCadGeminiPanel
                 _txtOutput.Text = outputText ?? message;
 
             Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
-            doc?.Editor?.WriteMessage($"\n[GeminiAI] {message}\n");
+            if (message.Length<180 && !message.StartsWith("İSTEK") && !message.StartsWith("YANIT")) doc?.Editor?.WriteMessage($"\n[GeminiAI] {message}\n");
         }
 
         private void BtnLogs_Click(object? sender, EventArgs e)
@@ -273,7 +277,7 @@ namespace AutoCadGeminiPanel
                         _cmbMode.SelectedItem = cfg.Mode;
                 }
             }
-            catch { }
+            catch (System.Exception) { _txtOutput.Text="Ayarlar okunamadı. Kaydetmeden önce config.json dosyasını kontrol edin."; }
         }
 
         private void BtnSaveKey_Click(object? sender, EventArgs e)
@@ -284,7 +288,12 @@ namespace AutoCadGeminiPanel
                 Model = _cmbModel.Text.Trim(),
                 Mode = _cmbMode.SelectedItem?.ToString() ?? "Otomatik"
             };
-            File.WriteAllText(_configPath, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(_configPath)!);
+                var tmp=_configPath+"."+Guid.NewGuid()+".tmp";
+                File.WriteAllText(tmp,JsonSerializer.Serialize(cfg));
+                File.Move(tmp,_configPath,true);
+            } catch(System.Exception ex){AppendLog(ex.Message,true);return;}
             AppendLog("Ayarlar kaydedildi.", updateOutput: true);
         }
 
@@ -315,6 +324,19 @@ namespace AutoCadGeminiPanel
                 return;
             }
 
+            if(_cts!=null)return;
+            var original=AcadApp.DocumentManager.MdiActiveDocument;
+            if(context.Checked){
+                context.Checked=false;
+                try{
+                    if(original==null)throw new InvalidOperationException("Çizim açık değil.");
+                    string info=Selection(original);
+                    if(!Review("Gemini’ye gönderilecek seçim bilgileri", info,"Seçimi gönder"))return;
+                    userText+="\n"+info;
+                }catch(System.Exception ex){AppendLog(ex.Message,true);return;}
+            }
+            bool useBackup=backup.Checked;
+            Busy(true);
             var cts = new CancellationTokenSource();
             _cts = cts;
 
@@ -326,8 +348,15 @@ namespace AutoCadGeminiPanel
 
             try
             {
-                string rawResponse = await AskGeminiAsync(apiKey, model, mode, userText, cts.Token).ConfigureAwait(false);
-                RunOnUi(() => HandleResponse(rawResponse, model, mode));
+                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                timeout.CancelAfter(180000);
+                var result=await PanelLogic.Send(model,useBackup,m=>AskGeminiAsync(apiKey,m,mode,userText,timeout.Token),
+                    msg=>RunOnUi(()=>AppendLog(msg,true)),timeout.Token).ConfigureAwait(false);
+                RunOnUi(()=>{
+                    if(cts.IsCancellationRequested){AppendLog("İptal edildi.",true);return;}
+                    try { HandleResponse(result.Text,result.Model,mode,original); }
+                    catch(System.Exception ex){AppendLog(ex.Message,true);}
+                });
             }
             catch (OperationCanceledException)
             {
@@ -336,14 +365,14 @@ namespace AutoCadGeminiPanel
             }
             catch (System.Exception ex)
             {
-                string err = ex.Message;
+                string err = ex.Message.Replace(apiKey,"***");
                 RunOnUi(() => AppendLog($"HATA: {err}", updateOutput: true));
             }
             finally
             {
                 RunOnUi(() =>
                 {
-                    _btnSend.Enabled = true;
+                    Busy(false);
                     _btnCancel.Enabled = false;
                     _btnSend.Text = "Gönder";
                     if (ReferenceEquals(_cts, cts)) _cts = null;
@@ -354,7 +383,7 @@ namespace AutoCadGeminiPanel
             }
         }
 
-        private void HandleResponse(string rawResponse, string model, string mode)
+        private void HandleResponse(string rawResponse, string model, string mode, Document? original)
         {
             if (string.IsNullOrWhiteSpace(rawResponse))
             {
@@ -407,12 +436,22 @@ namespace AutoCadGeminiPanel
                 }
 
                 Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
-                if (doc == null)
+                if (doc == null || doc != original || !doc.Editor.IsQuiescent)
                 {
-                    AppendLog("HATA: Açık AutoCAD çizimi yok.", updateOutput: true);
+                    AppendLog("Belge değişti veya etkin komut var. Çizim çalıştırılmadı.", updateOutput: true);
                     return;
                 }
 
+                if(!PanelLogic.Balanced(execCmd)||execCmd.Length>2000){
+                    AppendLog("Kod eksik, hatalı ya da 2000 karakterden uzun. Çalıştırılmadı.\r\n"+execCmd,true);return;
+                }
+                if(!Review("LISP • "+Path.GetFileName(doc.Name)+" • "+model,
+                    "Bu kod dosyalarınıza ve çizime müdahale edebilir. Tamamını incelemeden çalıştırmayın.\r\n\r\n"+execCmd,"İnceledim, çalıştır")){
+                    AppendLog("Çalıştırılmadı.\r\n"+execCmd,true);return;
+                }
+                if(doc!=AcadApp.DocumentManager.MdiActiveDocument||!doc.Editor.IsQuiescent||_cts?.IsCancellationRequested!=false){
+                    AppendLog("İşlem durduruldu. Çizimi kontrol edin.",true);return;
+                }
                 doc.SendStringToExecute(execCmd + "\n", true, false, true);
                 AppendLog($"LISP: {execCmd}", updateOutput: true,
                     outputText: $"[{DateTime.Now:HH:mm:ss}] Çizim gönderildi ({model}):\r\n{execCmd}");
@@ -420,7 +459,7 @@ namespace AutoCadGeminiPanel
             else
             {
                 string cleanChat = payloadText.Replace("\r\n", "\n").Replace("\n", "\r\n");
-                AppendLog($"YANIT: {cleanChat}", updateOutput: true, outputText: cleanChat);
+                AppendLog($"YANIT: {cleanChat}", updateOutput: true, outputText: model+"\r\n"+cleanChat);
             }
         }
 
@@ -476,7 +515,7 @@ namespace AutoCadGeminiPanel
 
         private static async Task<string> AskGeminiAsync(string apiKey, string model, string mode, string prompt, CancellationToken ct)
         {
-            string url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
+            string url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
 
            string systemRule = mode switch
 {
@@ -506,7 +545,7 @@ namespace AutoCadGeminiPanel
                 generationConfig = new { thinkingConfig = new { thinkingBudget = 0 } }
             };
 
-            var (ok, statusCode, json) = await PostJsonAsync(url, payload, ct).ConfigureAwait(false);
+            var (ok, statusCode, json) = await PostJsonAsync(apiKey,url, payload, ct).ConfigureAwait(false);
 
             if (!ok && statusCode == 400 && json.Contains("thinking", StringComparison.OrdinalIgnoreCase))
             {
@@ -514,36 +553,21 @@ namespace AutoCadGeminiPanel
                 {
                     contents = new[] { new { parts = new[] { new { text = fullPrompt } } } }
                 };
-                (ok, statusCode, json) = await PostJsonAsync(url, fallback, ct).ConfigureAwait(false);
+                (ok, statusCode, json) = await PostJsonAsync(apiKey,url, fallback, ct).ConfigureAwait(false);
             }
 
-            if (!ok)
-                throw new System.Exception($"API ({statusCode}): {json}");
-
-            using var doc = JsonDocument.Parse(json);
-            var parts = doc.RootElement
-                .GetProperty("candidates")[0]
-                .GetProperty("content")
-                .GetProperty("parts");
-
-            var textSb = new StringBuilder();
-            foreach (var part in parts.EnumerateArray())
-            {
-                if (part.TryGetProperty("thought", out var thoughtProp) && thoughtProp.ValueKind == JsonValueKind.True)
-                    continue;
-                if (part.TryGetProperty("text", out var textProp))
-                    textSb.Append(textProp.GetString());
-            }
-
-            return textSb.ToString().Trim();
+            if(!ok)throw Error(statusCode);
+            return PanelLogic.Read(json);
         }
 
-        private static async Task<(bool Ok, int StatusCode, string Body)> PostJsonAsync(string url, object payload, CancellationToken ct)
+        private static async Task<(bool Ok, int StatusCode, string Body)> PostJsonAsync(string key,string url, object payload, CancellationToken ct)
         {
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var response = await Http.PostAsync(url, content, ct).ConfigureAwait(false);
+            using var request=Request(url,key,content);
+            using var response = await Http.SendAsync(request,ct).ConfigureAwait(false);
             string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return (response.IsSuccessStatusCode, (int)response.StatusCode, body);
         }
     }
 }
+
