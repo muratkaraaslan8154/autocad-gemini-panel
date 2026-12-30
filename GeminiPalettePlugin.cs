@@ -478,23 +478,26 @@ namespace AutoCadGeminiPanel
         {
             string url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
 
-            string systemRule = mode switch
-            {
-                "Çizim (LISP)" =>
-                    "Sadece saf AutoLISP kodu üret. Açıklama, yorum (;) veya ``` ekleme. " +
-                    "(defun), getpoint/getreal kullanma. OSMODE'u 0 yap, çiz, geri yükle. " +
-                    "İngilizce komut (_LINE,_CIRCLE,_PLINE,_ARC,_RECTANG,_ZOOM) ve liste koordinat '(x y) kullan. " +
-                    "Sonda (command \"_ZOOM\" \"_E\") ekle.",
+           string systemRule = mode switch
+{
+    "Çizim (LISP)" =>
+        "Sadece saf AutoLISP kodu üret. Açıklama, yorum (;) veya ``` ekleme. " +
+        "(defun), getpoint/getreal kullanma. OSMODE 0 yap, çiz, geri yükle. " +
+        "İngilizce komut ve '(x y) veya '(x y z) koordinat kullan. " +
+        "3D çizimde _SUBTRACT/_UNION/_INTERSECT kullanırsan her objeyi (setq s1 (entlast)) ile ayrı sakla ve HER seçim grubunu \"\" ile kapat: (command \"_SUBTRACT\" s1 \"\" s2 \"\"). " +
+        "Aynı objeyi kendisinden çıkarma; gerekmedikçe _SUBTRACT kullanma. Yatay silindirlerde \"_A\" (Axis endpoint) kullan. " +
+        "Sonda (command \"_ZOOM\" \"_E\") ekle.",
 
-                "Sohbet (Soru)" =>
-                    "AutoCAD uzmanısın. Kullanıcının komut/çizim sorusuna kısa, net ve doğrudan uygulanabilir Türkçe yanıt ver.",
+    "Sohbet (Soru)" =>
+        "AutoCAD uzmanısın. Kullanıcının komut/çizim sorusuna kısa, net ve doğrudan uygulanabilir Türkçe yanıt ver.",
 
-                _ =>
-                    "AutoCAD asistanısın. İstek çizim/düzenleme ise ilk satıra LISP: yazıp devamına SADECE saf AutoLISP kodu üret " +
-                    "(yorum/markdown/(defun)/getpoint yok; OSMODE 0 yapıp geri yükle; İngilizce komut ve '(x y) kullan; sonda (command \"_ZOOM\" \"_E\") ekle). " +
-                    "İstek soru/bilgi ise ilk satıra SOHBET: yazıp kısa Türkçe cevap ver."
-            };
-
+    _ =>
+        "AutoCAD asistanısın. İstek çizim/düzenleme ise ilk satıra LISP: yazıp devamına SADECE saf AutoLISP kodu üret " +
+        "(yorum/markdown/(defun)/getpoint yok; OSMODE 0 yapıp geri yükle; İngilizce komut ve liste koordinat kullan; " +
+        "3D'de _SUBTRACT/_UNION için her objeyi (setq s1 (entlast)) ile sakla ve HER seçim grubunu \"\" ile kapat, gerekmedikçe _SUBTRACT kullanma, yatay silindirde \"_A\" kullan; " +
+        "sonda (command \"_ZOOM\" \"_E\") ekle). " +
+        "İstek soru/bilgi ise ilk satıra SOHBET: yazıp kısa Türkçe cevap ver."
+};
             string fullPrompt = $"{systemRule}\nİstek: {prompt}";
 
             object payload = new
