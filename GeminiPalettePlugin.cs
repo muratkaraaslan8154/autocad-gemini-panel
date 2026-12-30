@@ -24,7 +24,8 @@ namespace AutoCadGeminiPanel
             {
                 _paletteSet = new PaletteSet("Gemini AI Asistan")
                 {
-                    Size = new Size(340, 560),
+                    Size = new Size(360, 620),
+                    MinimumSize = new Size(300, 480),
                     DockEnabled = DockSides.Left | DockSides.Right
                 };
 
@@ -44,7 +45,7 @@ namespace AutoCadGeminiPanel
 
     public class GeminiPanelControl : UserControl
     {
-        private static readonly HttpClient Http = new HttpClient();
+        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         private readonly string _configPath;
 
         private TextBox _txtApiKey;
@@ -56,6 +57,8 @@ namespace AutoCadGeminiPanel
 
         public GeminiPanelControl()
         {
+            Padding = new Padding(6);
+
             string appDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "AutoCadGeminiPanel");
@@ -63,34 +66,41 @@ namespace AutoCadGeminiPanel
             _configPath = Path.Combine(appDir, "config.json");
 
             // API Key Alanı
-            var lblKey = new Label { Text = "Gemini API Anahtarı (PC'de saklanır):", Dock = DockStyle.Top, Height = 20 };
+            var lblKey = new Label { Text = "Gemini API Anahtarı (PC'de saklanır):", Dock = DockStyle.Top, Height = 18 };
             _txtApiKey = new TextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true };
-            _btnSaveKey = new Button { Text = "Anahtarı Kaydet", Dock = DockStyle.Top, Height = 28 };
+            _btnSaveKey = new Button { Text = "Anahtarı Kaydet", Dock = DockStyle.Top, Height = 26 };
             _btnSaveKey.Click += BtnSaveKey_Click;
 
-            // Model Seçimi
-            var lblModel = new Label { Text = "Model:", Dock = DockStyle.Top, Height = 20 };
-            _cmbModel = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-            _cmbModel.Items.AddRange(new object[] { "gemini-2.5-flash", "gemini-2.5-pro" });
+            // Model Seçimi (Elle yeni model adı da yazılabilir)
+            var lblModel = new Label { Text = "Model:", Dock = DockStyle.Top, Height = 18 };
+            _cmbModel = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDown };
+            _cmbModel.Items.AddRange(new object[]
+            {
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-pro"
+            });
             _cmbModel.SelectedIndex = 0;
 
             // İstek ve Gönder Alanı
-            var lblPrompt = new Label { Text = "AutoCAD Komut İsteği:", Dock = DockStyle.Top, Height = 20 };
-            _txtPrompt = new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 75 };
-            _btnSend = new Button { Text = "AutoCAD'e Gönder", Dock = DockStyle.Top, Height = 35 };
+            var lblPrompt = new Label { Text = "AutoCAD Komut İsteği:", Dock = DockStyle.Top, Height = 18 };
+            _txtPrompt = new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 65, ScrollBars = ScrollBars.Vertical };
+            _btnSend = new Button { Text = "AutoCAD'e Gönder", Dock = DockStyle.Top, Height = 32 };
             _btnSend.Click += BtnSend_Click;
 
             // Log Alanı
+            var lblLog = new Label { Text = "Durum / Çıktı:", Dock = DockStyle.Top, Height = 18 };
             _txtLog = new TextBox
             {
                 Dock = DockStyle.Fill,
                 Multiline = true,
                 ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = Color.White
             };
 
-            // Kontrolleri ekle (DockStyle.Top sırası tersten eklenir)
             Controls.Add(_txtLog);
+            Controls.Add(lblLog);
             Controls.Add(_btnSend);
             Controls.Add(_txtPrompt);
             Controls.Add(lblPrompt);
@@ -103,6 +113,19 @@ namespace AutoCadGeminiPanel
             LoadConfig();
         }
 
+        private void Log(string message)
+        {
+            if (_txtLog.TextLength > 0)
+                _txtLog.AppendText("\r\n");
+
+            _txtLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}");
+            _txtLog.SelectionStart = _txtLog.TextLength;
+            _txtLog.ScrollToCaret();
+
+            Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
+            doc?.Editor?.WriteMessage($"\n[GeminiAI] {message}\n");
+        }
+
         private void LoadConfig()
         {
             if (!File.Exists(_configPath)) return;
@@ -113,8 +136,8 @@ namespace AutoCadGeminiPanel
                 if (cfg != null)
                 {
                     _txtApiKey.Text = cfg.ApiKey;
-                    if (!string.IsNullOrEmpty(cfg.Model) && _cmbModel.Items.Contains(cfg.Model))
-                        _cmbModel.SelectedItem = cfg.Model;
+                    if (!string.IsNullOrWhiteSpace(cfg.Model))
+                        _cmbModel.Text = cfg.Model;
                 }
             }
             catch { }
@@ -125,53 +148,99 @@ namespace AutoCadGeminiPanel
             var cfg = new AppConfig
             {
                 ApiKey = _txtApiKey.Text.Trim(),
-                Model = _cmbModel.SelectedItem?.ToString() ?? "gemini-2.5-flash"
+                Model = _cmbModel.Text.Trim()
             };
             File.WriteAllText(_configPath, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
-            _txtLog.AppendText("[Sistem] API anahtarı bilgisayara kaydedildi.\r\n");
+            Log("API anahtarı ve model bilgisayara kaydedildi.");
         }
 
         private async void BtnSend_Click(object? sender, EventArgs e)
         {
             string apiKey = _txtApiKey.Text.Trim();
             string userText = _txtPrompt.Text.Trim();
+            string model = string.IsNullOrWhiteSpace(_cmbModel.Text) ? "gemini-2.5-flash" : _cmbModel.Text.Trim();
 
             if (string.IsNullOrEmpty(apiKey))
             {
-                _txtLog.AppendText("[Uyarı] Önce Gemini API anahtarını girip kaydedin.\r\n");
+                Log("UYARI: Önce Gemini API anahtarını girip kaydedin.");
                 return;
             }
-            if (string.IsNullOrEmpty(userText)) return;
+            if (string.IsNullOrEmpty(userText))
+            {
+                Log("UYARI: Çizim isteği yazın.");
+                return;
+            }
 
             _btnSend.Enabled = false;
-            _txtLog.AppendText($"Sen: {userText}\r\n");
+            _btnSend.Text = "Gemini yanıtı bekleniyor...";
+            Log($"İstek ({model}): {userText}");
 
             try
             {
-                string model = _cmbModel.SelectedItem?.ToString() ?? "gemini-2.5-flash";
-                string lispCmd = await AskGeminiAsync(apiKey, model, userText);
-                _txtLog.AppendText($"Komut: {lispCmd}\r\n\r\n");
+                string rawResponse = await AskGeminiAsync(apiKey, model, userText);
+                string lispCode = CleanLispCode(rawResponse);
+
+                if (string.IsNullOrWhiteSpace(lispCode))
+                {
+                    Log("HATA: Gemini boş yanıt döndürdü.");
+                    return;
+                }
+
+                // Çok satırlı çizimler için UTF-8 (BOM'suz) geçici .lsp dosyasına yazıp yükle
+                string lispPath = Path.Combine(Path.GetTempPath(), "gemini_autocad_cmd.lsp");
+                File.WriteAllText(lispPath, lispCode, new UTF8Encoding(false));
+                string safePath = lispPath.Replace("\\", "/");
+
+                Log($"LISP üretildi ({lispCode.Length} karakter), AutoCAD'de çalıştırılıyor...");
 
                 Document? doc = AcadApp.DocumentManager.MdiActiveDocument;
-                if (doc != null)
+                if (doc == null)
                 {
-                    doc.SendStringToExecute(lispCmd + "\n", true, false, false);
+                    Log("HATA: Açık bir AutoCAD çizimi bulunamadı.");
+                    return;
                 }
+
+                doc.SendStringToExecute($"\x03\x03(load \"{safePath}\")\n", true, false, false);
+                Log("Komut AutoCAD'e gönderildi.");
             }
             catch (System.Exception ex)
             {
-                _txtLog.AppendText($"[Hata] {ex.Message}\r\n\r\n");
+                Log($"HATA: {ex.Message}");
             }
             finally
             {
                 _btnSend.Enabled = true;
+                _btnSend.Text = "AutoCAD'e Gönder";
             }
+        }
+
+        private static string CleanLispCode(string raw)
+        {
+            string cleaned = raw.Trim();
+            if (cleaned.StartsWith("```"))
+            {
+                int firstNewLine = cleaned.IndexOf('\n');
+                if (firstNewLine >= 0)
+                    cleaned = cleaned.Substring(firstNewLine + 1);
+                if (cleaned.EndsWith("```"))
+                    cleaned = cleaned.Substring(0, cleaned.Length - 3);
+            }
+            return cleaned.Trim();
         }
 
         private async Task<string> AskGeminiAsync(string apiKey, string model, string prompt)
         {
             string url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
-            string fullPrompt = "Sadece AutoCAD komut satırında çalışacak tek satırlık AutoLISP kodu üret. Açıklama, markdown veya ``` işareti ekleme. İstek: " + prompt;
+
+            string fullPrompt =
+                "Sen bir AutoCAD AutoLISP uzmanısın. Kullanıcının isteğini doğrudan AutoCAD'de çizecek geçerli ve hatasız AutoLISP kodu üret.\n" +
+                "Kurallar:\n" +
+                "1. SADECE saf AutoLISP kodu döndür; açıklama, yorum veya markdown (```) ekleme.\n" +
+                "2. Kod (load ...) ile yüklendiği anda otomatik çalışmalıdır; (defun ...) yazma veya yazarsan en sonda çağır.\n" +
+                "3. Başta (setq _oldos (getvar \"OSMODE\")) (setvar \"OSMODE\" 0) ile OSNAP'ı kapat, çizimi 0,0 civarında yap, sonunda (setvar \"OSMODE\" _oldos) ile geri aç.\n" +
+                "4. Komut adlarını uluslararası İngilizce biçimde kullan: \"_LINE\", \"_CIRCLE\", \"_PLINE\", \"_ARC\", \"_RECTANG\", \"_ZOOM\".\n" +
+                "5. Çizimin görünmesi için en sonda (command \"_ZOOM\" \"_E\") ve (princ) çalıştır.\n\n" +
+                "Kullanıcı isteği: " + prompt;
 
             var payload = new
             {
@@ -183,9 +252,13 @@ namespace AutoCadGeminiPanel
 
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             var response = await Http.PostAsync(url, content);
-            response.EnsureSuccessStatusCode();
-
             string json = await response.Content.ReadAsStringAsync();
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new System.Exception($"API ({(int)response.StatusCode}): {json}");
+            }
+
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement
                 .GetProperty("candidates")[0]
